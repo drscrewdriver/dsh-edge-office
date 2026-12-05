@@ -1,6 +1,6 @@
 {
   "name": "dsh-edge-office",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "DSH office editing edge — an editable Univer sidebar for DeepSeek Harness, rebuilt from scratch with fine-grained releases.",
   "type": "module",
   "main": "./lib/index.js",
@@ -12,6 +12,7 @@
     "lib",
     "README.md",
     "README.zh-CN.md",
+    "COMPATIBILITY.md",
     "LICENSE"
   ],
   "keywords": [
@@ -35,6 +36,18 @@
   "scripts": {
     "build": "node -e \"const fs=require('fs');fs.mkdirSync('lib',{recursive:true});fs.writeFileSync('lib/index.js','export default {};\\n')\"",
     "prepack": "pnpm run build"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2",
+    "@deepseek-ai/dsh-attachment": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-llm": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-sandbox": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-session": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-settings": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-skill": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.2.0-rc.1 || ^0.2.1-rc.3 || ^0.2.2-rc.1",
+    "@deepseek-ai/schemastery": "^3.18.4"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
