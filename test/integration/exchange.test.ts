@@ -1,0 +1,570 @@
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join, posix } from 'node:path'
+import { FileSource } from '@univerjs/protocol'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { startGateway, type GatewayHarness } from '../support/gateway.ts'
+import { closeServer, listen, postJson } from '../support/net.ts'
+import {
+  buildDocx,
+  complexField,
+  countMatches,
+  readOoxmlParts,
+  readZip,
+  run
+} from '../support/ooxml.ts'
+import { repoPath } from '../support/paths.ts'
+
+/** A4 landscape one-paragraph document with the page setup imports must preserve. */
+const LANDSCAPE_DOCX = buildDocx({
+  body:
+    `<w:p>${run('landscape probe')}</w:p>` +
+    '<w:sectPr><w:pgSz w:w="16839" w:h="11907" w:orient="landscape"/>' +
+    '<w:pgMar w:top="1800" w:right="1440" w:bottom="1800" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>'
+})
+
+/** Twip-derived geometry survives as floating-point pixels; compare with slack. */
+const near = (expected: number) => expect.closeTo(expected, 1)
+
+describe('import and export through the bundled exchange', () => {
+  let gateway: GatewayHarness
+  let worktreeId: string
+
+  const importFile = async (name: string, bytes: Buffer | string, extra = {}) => {
+    const source = join(gateway.workspace, name)
+    await writeFile(source, bytes)
+    const imported = await gateway.service.importUnitContent({
+      ...gateway.scoped,
+      source,
+      sourceWorkspace: gateway.workspace,
+      worktreeId,
+      name,
+      ...extra
+    })
+    return imported.result
+  }
+  const exportUnit = async (
+    unitId: string,
+    name: string,
+    options: { worktreeId?: string; worksheetId?: string; tableId?: string } = {}
+  ) => {
+    const output = join(gateway.workspace, name)
+    await gateway.service.exportUnitContent({
+      ...gateway.scoped,
+      worktreeId,
+      ...options,
+      unitId,
+      output,
+      outputWorkspace: gateway.workspace
+    })
+    return output
+  }
+
+  beforeAll(async () => {
+    gateway = await startGateway()
+    worktreeId = await gateway.createWorktree('exchange')
+  })
+
+  afterAll(async () => {
+    await gateway?.dispose()
+  })
+
+  it.each([
+    ['slide-picture', 'ppt/slides'],
+    ['layout-picture', 'ppt/slideLayouts']
+  ])('preserves the embedded image when exporting %s from a draft (#122)', async (name, folder) => {
+    const source = await readFile(repoPath('test', 'fixtures', 'exchange', `${name}.pptx`))
+    const imported = await importFile(`${name}.pptx`, source)
+    const output = await readFile(await exportUnit(imported.unitId, `${name}-out.pptx`))
+    expectPicture(output, folder, readZip(source).get('ppt/media/image1.png')!)
+  })
+
+  it('uses a transparent placeholder for an external image without fetching it on export (#122)', async () => {
+    let requests = 0
+    const server = createServer((_request, response) => {
+      requests++
+      response.writeHead(404).end()
+    })
+    const port = await listen(server)
+    try {
+      const unitId = await gateway.createUnit(worktreeId, 'doc', 'Linked image')
+      const code = `return !!(await doc.insertImage({source: 'http://127.0.0.1:${port}/linked.png',
+        imageSourceType: api.Enum.ImageSourceType.URL, width: 32, height: 32, textRange: {startOffset: 0}}));`
+      expect(await gateway.execute(worktreeId, unitId, code)).toMatchObject({
+        committed: true,
+        value: true
+      })
+      const beforeExport = requests
+      const output = await readFile(await exportUnit(unitId, 'external.docx'))
+      expect(requests).toBe(beforeExport)
+      expectPicture(
+        output,
+        'word',
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+          'base64'
+        )
+      )
+    } finally {
+      await closeServer(server)
+    }
+  })
+
+  it('rejects an embedded picture owned by another Unit in the same draft (#122)', async () => {
+    const source = await readFile(repoPath('test', 'fixtures', 'exchange', 'slide-picture.pptx'))
+    const owner = await importFile('picture-owner.pptx', source)
+    const snapshot = await gateway.execute(worktreeId, owner.unitId, 'return presentation.save()')
+    const copy = await postJson(
+      `${gateway.origin}/uf/${gateway.fileKey}/worktrees/${worktreeId}/units`,
+      {
+        type: 3,
+        name: 'Copied image reference',
+        snapshot: snapshot.value
+      }
+    )
+    expect(copy.unitId).toEqual(expect.any(String))
+    await expect(exportUnit(copy.unitId, 'foreign-picture.pptx')).rejects.toThrow(
+      'The embedded Office file was not found'
+    )
+  })
+
+  describe('docx page setup', () => {
+    let traditional: string
+
+    it('imports docx as a Traditional Doc that keeps its section', async () => {
+      const imported = await importFile('landscape-src.docx', LANDSCAPE_DOCX)
+      expect(imported).toMatchObject({ unitId: expect.any(String), kind: 'doc' })
+      traditional = imported.unitId
+      const layout = await gateway.execute(
+        worktreeId,
+        traditional,
+        'return { flavor: doc.getDocumentFlavor(), traditional: doc.isTraditional(), sections: doc.getSections().length };'
+      )
+      expect(layout.value).toEqual({ flavor: 1, traditional: true, sections: 1 })
+    })
+
+    it('round-trips the landscape page size, orientation, and margins', async () => {
+      const output = await exportUnit(traditional, 'landscape-roundtrip.docx')
+      expect((await stat(output)).size).toBeGreaterThan(0)
+      const reimported = await gateway.service.importUnitContent({
+        ...gateway.scoped,
+        source: output,
+        sourceWorkspace: gateway.workspace,
+        worktreeId,
+        name: 'Imported Roundtrip'
+      })
+      expect(reimported.result).toMatchObject({ unitId: expect.any(String), kind: 'doc' })
+      const layout = await gateway.execute(
+        worktreeId,
+        reimported.result.unitId,
+        'const section = doc.getSections()[0]; const page = section ? section.getEffectivePageSetup() : undefined; return { flavor: doc.getDocumentFlavor(), traditional: doc.isTraditional(), sections: doc.getSections().length, page: page === undefined ? null : page };'
+      )
+      expect(layout.value).toMatchObject({
+        flavor: 1,
+        traditional: true,
+        sections: 1,
+        page: {
+          pageSize: { width: near(1122.6), height: near(793.8) },
+          margins: { top: near(120), left: near(96) },
+          pageOrient: 1
+        }
+      })
+    })
+
+    it('imports docx as a Modern Doc on request', async () => {
+      const imported = await importFile('landscape-modern.docx', LANDSCAPE_DOCX, {
+        docType: 'modern'
+      })
+      expect(imported).toMatchObject({ unitId: expect.any(String), kind: 'doc' })
+      const layout = await gateway.execute(
+        worktreeId,
+        imported.unitId,
+        'return { flavor: doc.getDocumentFlavor(), traditional: doc.isTraditional() };'
+      )
+      expect(layout.value).toEqual({ flavor: 2, traditional: false })
+    })
+
+    it('rejects docType on a non-docx import', async () => {
+      await expect(
+        importFile('misflagged.csv', 'name,value\nalpha,1\n', { docType: 'modern' })
+      ).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
+    })
+  })
+
+  describe('server exchange routes', () => {
+    const exchangeBase = () => `${gateway.origin}/uf/${gateway.fileKey}/universer-api`
+    const upload = async (bytes: Buffer, type: string, name: string) => {
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(bytes)], { type }), name)
+      const response = await fetch(
+        `${exchangeBase()}/stream/file/upload?size=${bytes.byteLength}&source=${FileSource.HttpImport}&flate=false`,
+        { method: 'POST', body: form }
+      )
+      expect(response.status, await response.clone().text()).toBe(201)
+      return (await response.json()).FileId
+    }
+    const download = async (fileId: string) => {
+      const signed = await (await fetch(`${exchangeBase()}/file/${fileId}/sign-url`)).json()
+      return fetch(`${gateway.origin}${signed.url}`)
+    }
+
+    const exportFromRibbon = async (unitId: string, type: number, format: string) => {
+      const exporting = await postJson(`${exchangeBase()}/exchange/${type}/export`, {
+        unitID: unitId,
+        format
+      })
+      const exported = await waitForExchangeTask(exchangeBase(), exporting.taskID)
+      expect(exported.status, exported.error?.message).toBe('done')
+      const response = await download(exported.export.fileID)
+      expect(response.ok).toBe(true)
+      return Buffer.from(await response.arrayBuffer())
+    }
+
+    it.each([
+      { kind: 'doc', type: 1, format: 'docx', folder: 'word' },
+      { kind: 'sheet', type: 2, format: 'xlsx', folder: 'xl/drawings' }
+    ] as const)(
+      'embeds the uploaded $kind image in both draft and trunk exports (#122)',
+      async ({ kind, type, format, folder }) => {
+        const source = await readFile(
+          repoPath('test', 'fixtures', 'exchange', 'slide-picture.pptx')
+        )
+        const png = readZip(source).get('ppt/media/image1.png')!
+        const draft = await gateway.createWorktree(`embedded-${kind}`)
+        const unitId = await gateway.createUnit(draft, kind, 'Picture')
+        const form = new FormData()
+        form.append('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'picture.png')
+        const uploaded = await fetch(
+          `${gateway.origin}/uf/${gateway.fileKey}/worktrees/${draft}/universer-api/stream/file/upload?source=${FileSource.UnitEmbedded}&assign=${unitId}&size=${png.length}`,
+          { method: 'POST', body: form }
+        )
+        expect(uploaded.status).toBe(201)
+        const { FileId } = await uploaded.json()
+        const image = JSON.stringify(FileId)
+        const code =
+          kind === 'doc'
+            ? `const paragraph = doc.getParagraphs()[0];
+           const offset = paragraph.getRange().startOffset;
+           return !!(await doc.insertImage({source: ${image}, imageSourceType: api.Enum.ImageSourceType.UUID,
+             width: 32, height: 32, textRange: {startOffset: offset, endOffset: offset, collapsed: true, segmentId: paragraph.getSegmentId()}}));`
+            : `const sheet = workbook.getActiveSheet();
+           const picture = await sheet.newOverGridImage().setSource(${image}, api.Enum.ImageSourceType.UUID)
+             .setColumn(1).setRow(1).setWidth(32).setHeight(32).buildAsync();
+           sheet.insertImages([picture]); return true;`
+        expect(await gateway.execute(draft, unitId, code)).toMatchObject({
+          committed: true,
+          value: true
+        })
+        expectPicture(
+          await readFile(await exportUnit(unitId, `draft.${format}`, { worktreeId: draft })),
+          folder,
+          png
+        )
+        await gateway.transition(draft, 'ready', 'ready')
+        await gateway.transition(draft, 'merge', 'merged')
+        expectPicture(await exportFromRibbon(unitId, type, format), folder, png)
+      }
+    )
+
+    it('preserves the embedded picture when exporting a trunk Slide from the ribbon (#122)', async () => {
+      const source = await readFile(repoPath('test', 'fixtures', 'exchange', 'slide-picture.pptx'))
+      const fileID = await upload(
+        source,
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'slide-picture.pptx'
+      )
+      const importing = await postJson(`${exchangeBase()}/exchange/3/import`, {
+        fileID,
+        outputType: 1
+      })
+      const imported = await waitForExchangeTask(exchangeBase(), importing.taskID)
+      expect(imported.status).toBe('done')
+      expectPicture(
+        await exportFromRibbon(imported.import.unitID, 3, 'pptx'),
+        'ppt/slides',
+        readZip(source).get('ppt/media/image1.png')!
+      )
+    })
+
+    it('imports an uploaded CSV and exports it back to xlsx', async () => {
+      const csv = Buffer.from('name,value\nserver,7\n', 'utf8')
+      const fileID = await upload(csv, 'text/csv', '服务端.csv')
+      const importTask = await postJson(`${exchangeBase()}/exchange/2/import`, {
+        fileID,
+        outputType: 1,
+        options: {}
+      })
+      const imported = await waitForExchangeTask(exchangeBase(), importTask.taskID)
+      expect(imported.status).toBe('done')
+      expect(imported.import?.unitID).toEqual(expect.any(String))
+      const exportTask = await postJson(`${exchangeBase()}/exchange/2/export`, {
+        unitID: imported.import.unitID,
+        format: 'xlsx',
+        options: {}
+      })
+      const exported = await waitForExchangeTask(exchangeBase(), exportTask.taskID)
+      expect(exported.export?.fileID).toEqual(expect.any(String))
+      const downloaded = await download(exported.export.fileID)
+      expect(downloaded.ok).toBe(true)
+      expect((await downloaded.arrayBuffer()).byteLength).toBeGreaterThan(0)
+    })
+
+    it('imports an uploaded docx into a snapshot that keeps its page setup', async () => {
+      const fileID = await upload(
+        LANDSCAPE_DOCX,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'landscape-src.docx'
+      )
+      const task = await postJson(`${exchangeBase()}/exchange/1/import`, {
+        fileID,
+        outputType: 2,
+        options: {}
+      })
+      const imported = await waitForExchangeTask(exchangeBase(), task.taskID)
+      expect(imported.status).toBe('done')
+      expect(imported.import?.jsonID).toEqual(expect.any(String))
+      const downloaded = await download(imported.import.jsonID)
+      expect(downloaded.ok).toBe(true)
+      const snapshot = (await downloaded.json()).snapshot?.doc
+      const document = JSON.parse(
+        Buffer.from(String(snapshot?.originalMeta ?? ''), 'base64').toString('utf8')
+      )
+      expect(document.documentStyle?.documentFlavor).toBe(1)
+      expect(document.body?.sectionBreaks?.[0]).toMatchObject({
+        pageSize: { width: near(1122.6), height: near(793.8) },
+        marginTop: near(120),
+        marginLeft: near(96)
+      })
+    })
+  })
+
+  describe('docx fidelity regressions', () => {
+    // WPS and Word write explicit `w:val="0"`; a bare `<w:bidi/>` means RTL on (ST_OnOff).
+    it('keeps explicit left-to-right bidi on docx round-trip (#91)', async () => {
+      const paragraphs = [
+        '（一）自选活动',
+        '1.指导幼儿丢沙包时要保持距离。',
+        '2.活动结束后整理器材。'
+      ]
+      const imported = await importFile(
+        'bidi.docx',
+        buildDocx({
+          body: paragraphs
+            .map((text) => `<w:p><w:pPr><w:bidi w:val="0"/></w:pPr>${run(text)}</w:p>`)
+            .join('')
+        })
+      )
+      const document = (
+        await readOoxmlParts(await exportUnit(imported.unitId, 'bidi-out.docx'))
+      ).get('word/document.xml')!
+      expect(countMatches(document, /<w:bidi\/>/)).toBe(0)
+      expect(countMatches(document, /<w:bidi w:val="0"\/>/)).toBe(paragraphs.length)
+      expect(document).toContain('<w:pgSz w:w="11906" w:h="16838"/>')
+    })
+
+    it('keeps PAGE and NUMPAGES footer fields through import and export (#125)', async () => {
+      const imported = await importFile(
+        'fields.docx',
+        buildDocx({
+          body: `<w:p>${run('正文段落。')}</w:p>`,
+          footer: `<w:p>${run('第 ')}${complexField('PAGE', '1')}${run(' 页 / 共 ')}${complexField('NUMPAGES', '1')}${run(' 页')}</w:p>`
+        })
+      )
+      const model = await gateway.execute(
+        worktreeId,
+        imported.unitId,
+        `const snapshot = doc.getDocumentDataModel().getSnapshot();
+         return Object.values(snapshot.footers ?? {}).flatMap((footer) =>
+           (footer.body?.customRanges ?? []).map((range) => range.properties?.fieldType));`
+      )
+      expect(model.value).toEqual(['PAGE', 'NUMPAGES'])
+
+      const parts = await readOoxmlParts(await exportUnit(imported.unitId, 'fields-out.docx'))
+      const footers = [...parts]
+        .filter(([name]) => name.startsWith('word/footer'))
+        .map(([, xml]) => xml)
+      const footer = footers.join('')
+      expect(countMatches(footer, /<w:fldChar /)).toBe(6)
+      expect(footer).toMatch(/<w:instrText[^>]*>\s*PAGE\s*</)
+      expect(footer).toMatch(/<w:instrText[^>]*>\s*NUMPAGES\s*</)
+    })
+  })
+
+  describe('delimited exports (#103)', () => {
+    it.each([
+      ['csv', ','],
+      ['tsv', '\t']
+    ])(
+      'exports one worksheet to %s and selects by ID in a multi-sheet Unit',
+      async (ext, delimiter) => {
+        const unit = await gateway.createUnit(worktreeId, 'sheet', 'Orders')
+        const written = await gateway.execute(
+          worktreeId,
+          unit,
+          `workbook.getActiveSheet().getRange('A1:C2').setValues([
+             ['商品','数量','小计'], ['茶,包',3,{ f: '=B2*2' }]
+           ]); return true;`
+        )
+        expect(written.committed).toBe(true)
+        const output = await exportUnit(unit, `orders.${ext}`)
+        const lines = async () => (await readFile(output, 'utf8')).trim().split(/\r?\n/u)
+        const firstRows = [
+          ['商品', '数量', '小计'].join(delimiter),
+          [ext === 'csv' ? '"茶,包"' : '茶,包', '3', '6'].join(delimiter)
+        ]
+        expect(await lines()).toEqual(firstRows)
+
+        const second = await gateway.execute(
+          worktreeId,
+          unit,
+          `const sheet = workbook.insertSheet('Returns'); sheet.getRange('A1:B1').setValues([['退货',2]]); return sheet.getSheetId();`
+        )
+        expect(second).toMatchObject({ committed: true, value: expect.any(String) })
+        await expect(exportUnit(unit, `orders.${ext}`)).rejects.toThrow(/worksheetId/u)
+        await expect(exportUnit(unit, `orders.${ext}`, { worksheetId: 'missing' })).rejects.toThrow(
+          /worksheetId/u
+        )
+        expect(await lines()).toEqual(firstRows)
+        await exportUnit(unit, `orders.${ext}`, { worksheetId: second.value })
+        expect(await lines()).toEqual([`退货${delimiter}2`])
+      }
+    )
+
+    it.each(['csv', 'tsv'])(
+      'exports one Base table to %s and selects by ID in a multi-table Unit',
+      async (ext) => {
+        const unit = await gateway.createUnit(worktreeId, 'base', 'Stock')
+        const written = await gateway.execute(
+          worktreeId,
+          unit,
+          `const table = base.getTableById('table-1'); table.addRecords([{ values: { [table.getPrimaryFieldId()]: '铅笔' } }]); return true;`
+        )
+        expect(written.committed).toBe(true)
+        const output = await exportUnit(unit, `stock.${ext}`)
+        expect(await readFile(output, 'utf8')).toContain('铅笔')
+
+        const second = await gateway.execute(
+          worktreeId,
+          unit,
+          `const table = base.insertTable('Supplies'); table.addRecords([{ values: { [table.getPrimaryFieldId()]: '钢笔' } }]); return table.getId();`
+        )
+        expect(second).toMatchObject({ committed: true, value: expect.any(String) })
+        await expect(exportUnit(unit, `stock.${ext}`)).rejects.toThrow(/tableId/u)
+        await exportUnit(unit, `stock.${ext}`, { tableId: second.value })
+        const text = await readFile(output, 'utf8')
+        expect(text).toContain('钢笔')
+        expect(text).not.toContain('铅笔')
+      }
+    )
+  })
+
+  // Known exchange defects. Each `it.fails` body holds only the defective step, and its setup
+  // runs in hooks that must pass, so an unrelated breakage cannot satisfy it. When an SDK
+  // upgrade fixes a defect, its test turns red: flip it to `it` and close the issue.
+  describe('known exchange issues', () => {
+    let headingDoc: string
+
+    beforeAll(async () => {
+      headingDoc = await gateway.createUnit(worktreeId, 'doc', 'Headings')
+      // NamedStyleType.HEADING_1 is 4 in @univerjs/core.
+      const headingWrite = await gateway.execute(
+        worktreeId,
+        headingDoc,
+        `const heading = doc.appendParagraph('一级标题');
+         const updated = heading.setStyle({ namedStyleType: 4 });
+         doc.appendParagraph('正文');
+         return updated;`
+      )
+      expect(headingWrite).toMatchObject({ committed: true, value: true })
+    })
+
+    it.fails('writes heading paragraph styles for API-authored headings (#105)', async () => {
+      const parts = await readOoxmlParts(await exportUnit(headingDoc, 'headings.docx'))
+      expect(parts.get('word/document.xml')).toMatch(/<w:pStyle w:val="Heading1"\/>/)
+      expect(parts.get('word/styles.xml')).toMatch(/w:styleId="Heading1"/)
+    })
+
+    describe('Base to xlsx', () => {
+      let workbook: Map<string, string>
+      let progress: { value: number; numFmtId: string }
+      let tableNames: Array<string | undefined>
+
+      beforeAll(async () => {
+        const base = await gateway.createUnit(worktreeId, 'base', 'Base')
+        const written = await gateway.execute(
+          worktreeId,
+          base,
+          `const table = base.getTableById('table-1');
+           if (!table) throw new Error('missing table');
+           table.setName('点位台账');
+           const progress = table.addField('进度', univerAPI.Enum.BaseFieldType.Progress, { field: { config: { start: 0, end: 100 } } });
+           table.addRecords([{ values: { [progress.getId()]: 88 } }]);
+           return true;`
+        )
+        expect(written).toMatchObject({ committed: true, value: true })
+        workbook = await readOoxmlParts(await exportUnit(base, 'base.xlsx'))
+
+        const cell = workbook
+          .get('xl/worksheets/sheet1.xml')
+          ?.match(/<c r="[A-Z]+2" s="(\d+)"><v>(0\.88|88)<\/v><\/c>/)
+        const cellXfs = workbook.get('xl/styles.xml')?.match(/<cellXfs[\s\S]*?<\/cellXfs>/)?.[0]
+        const numFmtId = [...(cellXfs ?? '').matchAll(/<xf [^>]*?numFmtId="(\d+)"/g)][
+          Number(cell?.[1])
+        ]?.[1]
+        expect(cell, 'exported Progress cell').toBeDefined()
+        expect(numFmtId, 'Progress cell number format').toBeDefined()
+        progress = { value: Number(cell![2]), numFmtId: numFmtId! }
+
+        tableNames = [...workbook]
+          .filter(([name]) => /^xl\/tables\/table\d+\.xml$/.test(name))
+          .map(([, xml]) => xml.match(/<table [^>]*? name="([^"]*)"/)?.[1])
+        expect(tableNames).toEqual([expect.any(String)])
+      })
+
+      it('keeps the Chinese table name on the worksheet', () => {
+        expect(workbook.get('xl/workbook.xml')).toContain('<sheet name="点位台账"')
+      })
+
+      it.fails('displays a Progress value of 88 as 88% in Excel (#105)', () => {
+        // Built-in formats 9 and 10 are percentages: Excel multiplies the stored value by 100.
+        const percent = progress.numFmtId === '9' || progress.numFmtId === '10'
+        expect(percent ? progress.value * 100 : progress.value).toBe(88)
+      })
+
+      it.fails('keeps a usable Excel table name for a Chinese Base table (#105)', () => {
+        expect(tableNames[0]).not.toMatch(/^_+$/)
+      })
+    })
+  })
+})
+
+// Follow the picture's relationship on its original kind of page so an orphaned media file
+// or a layout picture flattened onto a slide cannot pass the round-trip check.
+function expectPicture(output: Buffer, folder: string, expectedImage: Buffer): void {
+  const parts = readZip(output)
+  const pictures: Buffer[] = []
+  for (const [path, xml] of parts) {
+    if (posix.dirname(path) !== folder || !path.endsWith('.xml')) continue
+    for (const [, id] of xml.toString('utf8').matchAll(/<a:blip\b[^>]*\br:embed="([^"]+)"/g)) {
+      const rels = parts.get(`${folder}/_rels/${posix.basename(path)}.rels`)?.toString('utf8')
+      const rel = rels?.match(/<Relationship\s[^>]+>/g)?.find((tag) => tag.includes(` Id="${id}"`))
+      const target = rel?.match(/ Target="([^"]+)"/)?.[1]
+      expect(target).toBeDefined()
+      const image = parts.get(posix.join(folder, target!))
+      expect(image).toBeDefined()
+      pictures.push(image!)
+    }
+  }
+  expect(pictures).toEqual([expectedImage])
+}
+
+async function waitForExchangeTask(exchangeBase: string, taskId: string): Promise<any> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const response = await fetch(`${exchangeBase}/exchange/task/${encodeURIComponent(taskId)}`)
+    if (!response.ok) throw new Error(`exchange task polling failed: ${await response.text()}`)
+    const task = await response.json()
+    if (task.status !== 'pending') return task
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`exchange task ${taskId} did not settle`)
+}

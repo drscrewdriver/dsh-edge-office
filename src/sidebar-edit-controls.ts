@@ -1,7 +1,7 @@
 /**
  * Change C — keep the viewer's edit controls visible in a narrow sidebar.
  *
- * Extracted from `dsh-univer-office` v0.6.2, src/client/styles/worktree.ts and
+ * Extracted from `dsh-edge-office` v0.6.2, src/client/styles/worktree.ts and
  * src/viewer-app/ui/app-view.tsx:786-795. The original topbar lets the
  * `Lock + Edit anyway` / `Pencil + editable` controls get pushed out of view
  * when the sidebar iframe is narrow, so the user cannot reach the opt-in.

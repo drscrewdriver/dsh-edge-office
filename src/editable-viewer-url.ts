@@ -2,7 +2,7 @@
  * Editable viewer URL + gate — the minimal, dependency-free slice of the
  * editable-sidebar capability.
  *
- * Extracted from `dsh-univer-office` v0.6.2 (Apache-2.0). Original sites:
+ * Extracted from `dsh-edge-office` v0.6.2 (Apache-2.0). Original sites:
  * - URL intent:   src/host/provider/gateway-univer-service.ts:585-587
  * - gate decode:  src/viewer-app/core/config.ts:140-164  (readAppMode/readEditable)
  * - gate apply:   src/viewer-app/ui/app.tsx:781-786      (trunkEditableNow)
