@@ -1,6 +1,6 @@
 {
   "name": "dsh-edge-office",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "DSH office editing edge — an editable Univer sidebar for DeepSeek Harness, rebuilt from scratch with fine-grained releases.",
   "type": "module",
   "main": "./lib/index.js",
@@ -10,6 +10,8 @@
   },
   "files": [
     "lib",
+    "src",
+    "scripts",
     "README.md",
     "README.zh-CN.md",
     "COMPATIBILITY.md",
@@ -34,9 +36,9 @@
     "url": "https://github.com/drscrewdriver/dsh-edge-office/issues"
   },
   "scripts": {
-    "build": "node -e \"const fs=require('fs');fs.mkdirSync('lib',{recursive:true});fs.writeFileSync('lib/index.js','export default {};\\n')\"",
-    "prepack": "pnpm run build",
-    "test": "node --test test/*.test.mjs"
+    "build": "node scripts/build.mjs",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test test/*.test.mjs"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",
