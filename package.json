@@ -1,0 +1,38 @@
+{
+  "name": "dsh-edge-office",
+  "version": "0.0.0",
+  "description": "DSH office editing edge — an editable Univer sidebar for DeepSeek Harness, rebuilt from scratch with fine-grained releases.",
+  "type": "module",
+  "main": "./lib/index.js",
+  "files": [
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "univer",
+    "office",
+    "sidebar"
+  ],
+  "license": "Apache-2.0",
+  "author": "drscrewdriver",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/drscrewdriver/dsh-edge-office.git"
+  },
+  "homepage": "https://github.com/drscrewdriver/dsh-edge-office#readme",
+  "bugs": {
+    "url": "https://github.com/drscrewdriver/dsh-edge-office/issues"
+  },
+  "scripts": {
+    "build": "node -e \"const fs=require('fs');fs.mkdirSync('lib',{recursive:true});fs.writeFileSync('lib/index.js','export default {};\\n')\"",
+    "prepack": "pnpm run build"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "tag": "latest"
+  }
+}
