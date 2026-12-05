@@ -24,8 +24,6 @@
     "./client": {
       "default": "./lib/client.js"
     },
-    "./editable-viewer-url": "./lib/editable-viewer-url.js",
-    "./sidebar-edit-controls": "./lib/sidebar-edit-controls.js",
     "./package.json": "./package.json"
   },
   "keywords": [

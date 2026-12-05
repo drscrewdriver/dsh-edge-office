@@ -582,6 +582,13 @@ export class GatewayUniverService extends UniverService {
       file,
       gateway,
       gatewayRunning: true,
+      // Sidebar surface stays in the standalone shell (NOT `mode=embedded`): embedded hides the
+      // entire Topbar (AppView renders it only when `standalone`), and the Topbar is where the
+      // "editable / Edit anyway" opt-in control lives. Editability is governed by trunkEditableNow()
+      // — already editable when nothing is pending, and gated behind the visible "Edit anyway"
+      // confirm otherwise — so we deliberately do NOT append `editable=true` here (that would
+      // bypass the pending-worktree review gate, AGENTS.md §5). The narrow-iframe fix is CSS-only
+      // (keeps the topbar edit control from being clipped); see src/viewer-app/styles + app-view.
       viewerUrl: includeViewerUrls
         ? `${VIEWER_BASE}/?file=${encodeURIComponent(fileKeyOf(file))}`
         : null,

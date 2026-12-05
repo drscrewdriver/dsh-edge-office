@@ -26,7 +26,18 @@ export interface EditableViewerOptions {
   viewerBase: string;
   /** Gateway file key (opaque to this module). */
   fileKey: string;
-  /** Ask for the embedded, editable trunk route (the sidebar case). */
+  /**
+   * Opt into the embedded trunk shell. The sidebar keeps this false: switching
+   * to `mode=embedded` hides the whole Topbar (AppView renders it only when
+   * standalone), and the Topbar is where the "editable / Edit anyway" control
+   * lives. Leaving it standalone + relying on trunkEditableNow() preserves the
+   * pending-worktree review gate (AGENTS.md §5).
+   */
+  embedded?: boolean;
+  /**
+   * Force `editable=true`. Off by default — forcing it bypasses the review gate.
+   * Only set true where a draft-worktree write is explicitly acceptable.
+   */
   editable?: boolean;
   /** DSH session id appended by the host state route. */
   sessionId?: string;
@@ -37,11 +48,11 @@ export function buildEditableViewerUrl(options: EditableViewerOptions): string {
   const base = options.viewerBase.replace(/\/+$/, "");
   const params = new URLSearchParams();
   params.set("file", options.fileKey);
-  if (options.editable) {
+  if (options.embedded) {
     params.set("mode", "embedded");
     params.set("scope", "trunk");
-    params.set("editable", "true");
   }
+  if (options.editable) params.set("editable", "true");
   if (options.sessionId) params.set("sessionId", options.sessionId);
   return `${base}/?${params.toString()}`;
 }
@@ -60,11 +71,12 @@ export function readEditable(params: URLSearchParams): boolean | null {
 }
 
 /**
- * Matches upstream trunkEditableNow (app.tsx:781-786):
- * - embedded with an explicit editable flag wins (our sidebar sets true).
+ * Matches upstream trunkEditableNow (app.tsx:781-786) exactly:
+ * - embedded with an explicit editable flag wins (opt-in signal only).
  * - otherwise editable when nothing is pending, or after an explicit opt-in.
- * The confirmation dialog (startTrunkEdit) is a host-side concern and is not
- * bypassed here — passing editable=true is the deliberate opt-in signal.
+ * The sidebar uses the default standalone path (no forced editable), so a fresh
+ * file with no pending worktree is already editable, and a file with pending
+ * worktrees stays locked until the visible "Edit anyway" confirm (startTrunkEdit).
  */
 export function trunkEditableNow(
   params: URLSearchParams,

@@ -2,6 +2,20 @@
 
 All notable changes to `dsh-edge-office`. Versions follow fine-grained, one-per-task releases starting at `0.0.0`.
 
+## 0.1.1 — upstream baseline + editable-sidebar changes (hard route)
+
+- Import full `dream-num/dsh-univer-office` v0.6.2 source (`src/`, `packages/`, `skills/`,
+  `docs/`, `scripts/`, `test/`, build configs) as the real codebase; identity migrated to
+  `dsh-edge-office` (module id, cordis patch name, repo refs). Upstream typosquat `redirects/` dropped.
+- Baseline gate green: `pnpm install` (639 pkgs, Pro packages from the public Univer insider registry),
+  `typecheck`, `lint` (0 errors), `build:lib/worker/gateway/viewer`.
+- Change A (safe): the sidebar trunk `viewerUrl` stays in the standalone shell — forcing
+  `editable=true` or `mode=embedded` would bypass the review gate / hide the Topbar control.
+- Change C: topbar edit-control group is `shrink-0` + `data-slot="topbar-edit"` so the
+  "editable / Edit anyway" control stays visible in a narrow sidebar iframe.
+- New tests: `test/unit/editable-sidebar.test.ts` (7), `test/unit/compatibility.test.ts` (5),
+  `test/e2e/sidebar-edit.test.ts` (narrow-viewport visibility + Sheet write-back via worktree merge).
+
 ## 0.1.0 — first usable release
 
 - Full gate: 12 tests green, `git diff --check` clean, pack contents verified.

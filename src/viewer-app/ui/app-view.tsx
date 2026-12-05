@@ -762,7 +762,13 @@ function TrunkTitle({
           </span>
         </div>
       </div>
-      <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2">
+      {/* Edit-state / opt-in control group. `shrink-0` (with the header's flex-wrap) guarantees the
+          "editable / Edit anyway" control is never squeezed to zero width or clipped when the
+          sidebar iframe is narrow — this is the actual MVP fix for the read-only-looking sidebar. */}
+      <div
+        data-slot="topbar-edit"
+        className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2"
+      >
         {unit === undefined ? (
           <Badge variant="outline">
             <Eye />
