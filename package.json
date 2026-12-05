@@ -1,6 +1,6 @@
 {
   "name": "dsh-edge-office",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "DSH office editing edge — an editable Univer sidebar for DeepSeek Harness, rebuilt from scratch with fine-grained releases.",
   "type": "module",
   "main": "./lib/index.js",
